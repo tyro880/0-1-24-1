@@ -34,6 +34,7 @@
         const ctx = canvas.getContext('2d');
 
         // ==================== 游戏常量配置 ====================
+        // ==================== 数值平衡调整 - 修复点1 ====================
         const CONFIG = {
             CANVAS_WIDTH: 1000,
             CANVAS_HEIGHT: 600,
@@ -43,9 +44,12 @@
             COLS: 9,
             CELL_WIDTH: 80,
             CELL_HEIGHT: 100,
-            INITIAL_SUN: 150,
+            INITIAL_SUN: 200, // 修复：初始阳光从150提升到200
             SUN_VALUE: 25,
             WAVE_DURATION: 30000, // 每波30秒
+            WAVE_1_DELAY: 10000, // 修复：波次1前10秒不生成僵尸
+            WAVE_1_MAX_ZOMBIES: 2, // 修复：波次1只生成2只僵尸
+            WAVE_1_SPAWN_INTERVAL: 8000, // 修复：波次1间隔8秒
         };
 
         // 植物配置
@@ -55,8 +59,8 @@
                 cost: 50,
                 health: 100,
                 color: '#FFD700',
-                sunProductionInterval: 8000,
-                description: '每8秒产生阳光'
+                sunProductionInterval: 6000, // 修复：产阳光间隔从8秒缩短到6秒
+                description: '每6秒产生阳光'
             },
             peashooter: {
                 name: '豌豆射手',
@@ -64,8 +68,8 @@
                 health: 100,
                 color: '#90EE90',
                 attackInterval: 1500,
-                bulletSpeed: 4,
-                bulletDamage: 20,
+                bulletSpeed: 5, // 修复：速度从4px/帧提升到5px/帧
+                bulletDamage: 25, // 修复：伤害从20提升到25，4发打死100血僵尸
                 description: '每1.5秒发射豌豆'
             },
             wallnut: {
@@ -82,10 +86,10 @@
             normal: {
                 name: '普通僵尸',
                 health: 100,
-                speed: 0.8,
-                color: '#808080',
+                speed: 0.8, // 默认速度，波次1会特殊处理为0.5
+                color: '#9e9e9e', // 修复：灰色身体从#808080改为#9e9e9e
                 damage: 20,
-                attackInterval: 500
+                attackInterval: 1000 // 修复：啃食间隔从0.5秒延长到1秒
             },
             conehead: {
                 name: '路障僵尸',
@@ -93,7 +97,7 @@
                 speed: 1.2,
                 color: '#FF8C00',
                 damage: 20,
-                attackInterval: 500
+                attackInterval: 1000 // 修复：啃食间隔从0.5秒延长到1秒
             },
             buckethead: {
                 name: '铁桶僵尸',
@@ -101,7 +105,7 @@
                 speed: 0.6,
                 color: '#C0C0C0',
                 damage: 20,
-                attackInterval: 500
+                attackInterval: 1000 // 修复：啃食间隔从0.5秒延长到1秒
             }
         };
 
@@ -119,7 +123,9 @@
             suns: [],
             particles: [],
             lastNaturalSunTime: Date.now(),
-            nextNaturalSunInterval: getRandomSunInterval()
+            nextNaturalSunInterval: getRandomSunInterval(),
+            wave1ZombieCount: 0, // 修复：波次1僵尸计数
+            lastZombieSpawnTime: null
         };
 
         // 战场网格：记录每个格子是否有植物
@@ -182,6 +188,10 @@
                 this.isMouthOpen = false;
                 this.mouthOpenTime = 0;
                 
+                // ==================== 植物修复 - 闪烁效果 ====================
+                this.isFlashing = false;
+                this.flashTime = 0;
+                
                 // 计时器
                 this.lastActionTime = Date.now();
             }
@@ -192,6 +202,14 @@
                 // 检查是否死亡
                 if (this.health <= 0) {
                     return false; // 标记为需要移除
+                }
+
+                // ==================== 植物修复 - 闪烁时间更新 ====================
+                if (this.isFlashing) {
+                    this.flashTime += deltaTime;
+                    if (this.flashTime > 100) { // 0.1秒后停止闪烁
+                        this.isFlashing = false;
+                    }
                 }
 
                 // 检查冷却时间，执行对应动作
@@ -261,13 +279,27 @@
                 ctx.save();
                 ctx.translate(this.x, this.y);
 
-                // 绘制血量条
-                if (this.health < this.maxHealth) {
-                    ctx.fillStyle = '#333';
-                    ctx.fillRect(-30, -55, 60, 8);
-                    ctx.fillStyle = '#4CAF50';
-                    const healthPercent = this.health / this.maxHealth;
-                    ctx.fillRect(-30, -55, 60 * healthPercent, 8);
+                // ==================== 植物血量显示修复 ====================
+                // 每个植物头顶显示25px宽绿色血条（高度3px）
+                // 血量低于50%变黄色，低于20%变红色
+                const healthPercent = this.health / this.maxHealth;
+                let healthBarColor = '#4CAF50'; // 绿色
+                if (healthPercent <= 0.2) {
+                    healthBarColor = '#F44336'; // 红色
+                } else if (healthPercent <= 0.5) {
+                    healthBarColor = '#FFC107'; // 黄色
+                }
+                
+                // 血条背景
+                ctx.fillStyle = '#333';
+                ctx.fillRect(-12.5, -55, 25, 3);
+                // 血条前景
+                ctx.fillStyle = healthBarColor;
+                ctx.fillRect(-12.5, -55, 25 * healthPercent, 3);
+
+                // ==================== 植物修复 - 被啃时白色闪烁 ====================
+                if (this.isFlashing) {
+                    ctx.globalAlpha = 0.5;
                 }
 
                 if (this.type === 'sunflower') {
@@ -282,19 +314,64 @@
             }
 
             drawSunflower() {
-                // 向日葵：绿色茎 + 黄色花盘，轻微摇摆
-                const swingAngle = Math.sin(this.animationTime * 0.003) * 5 * Math.PI / 180;
+                // ==================== 视觉修复 - 向日葵重做 ====================
+                // 黄色花盘（半径18px）+ 8片黄色花瓣（椭圆，围绕花盘均匀分布）
+                // 绿色茎（宽6px高30px），两片绿色叶子（茎两侧，椭圆）
+                // 花盘每2秒轻微左右摇摆（±8°）
+                
+                // 摇摆角度：每2秒（2000ms）一个周期，±8°
+                const swingAngle = Math.sin(this.animationTime * 0.00314) * 8 * Math.PI / 180;
                 
                 ctx.save();
                 ctx.rotate(swingAngle);
 
-                // 绿色茎
+                // ==================== 绿色茎（宽6px高30px） ====================
                 ctx.fillStyle = '#228B22';
-                ctx.fillRect(-5, 0, 10, 40);
+                ctx.fillRect(-3, 0, 6, 30);
 
-                // 黄色花盘
+                // ==================== 两片绿色叶子（茎两侧，椭圆） ====================
+                ctx.fillStyle = '#32CD32';
+                
+                // 左叶
+                ctx.save();
+                ctx.translate(-8, 10);
+                ctx.rotate(-30 * Math.PI / 180);
                 ctx.beginPath();
-                ctx.arc(0, -15, 20, 0, Math.PI * 2);
+                ctx.ellipse(0, 0, 10, 5, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+                
+                // 右叶
+                ctx.save();
+                ctx.translate(8, 10);
+                ctx.rotate(30 * Math.PI / 180);
+                ctx.beginPath();
+                ctx.ellipse(0, 0, 10, 5, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+
+                // ==================== 8片黄色花瓣（椭圆，围绕花盘均匀分布） ====================
+                ctx.save();
+                ctx.translate(0, -15); // 花盘中心位置
+                
+                for (let i = 0; i < 8; i++) {
+                    const angle = (i * Math.PI * 2) / 8;
+                    ctx.save();
+                    ctx.rotate(angle);
+                    ctx.fillStyle = '#FFD700';
+                    ctx.beginPath();
+                    ctx.ellipse(0, -14, 5, 10, 0, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.strokeStyle = '#DAA520';
+                    ctx.lineWidth = 1;
+                    ctx.stroke();
+                    ctx.restore();
+                }
+                ctx.restore();
+
+                // ==================== 黄色花盘（半径18px） ====================
+                ctx.beginPath();
+                ctx.arc(0, -15, 18, 0, Math.PI * 2);
                 ctx.fillStyle = '#FFD700';
                 ctx.fill();
                 ctx.strokeStyle = '#DAA520';
@@ -303,7 +380,7 @@
 
                 // 花心
                 ctx.beginPath();
-                ctx.arc(0, -15, 8, 0, Math.PI * 2);
+                ctx.arc(0, -15, 7, 0, Math.PI * 2);
                 ctx.fillStyle = '#8B4513';
                 ctx.fill();
 
@@ -311,84 +388,131 @@
             }
 
             drawPeashooter() {
-                // 豌豆射手：绿色茎 + 圆形嘴巴
+                // ==================== 视觉修复 - 豌豆射手重做 ====================
+                // 绿色圆形头部（半径16px）+ 深绿色嘴巴（右侧突出8px的矩形，发射时张开0.2秒）
+                // 绿色茎（宽5px高25px），两片叶子
+                // 头部轻微上下浮动（sin波动，±3px）
+                
+                // 头部浮动：sin波动，±3px
+                const headOffsetY = Math.sin(this.animationTime * 0.005) * 3;
+                
                 ctx.save();
 
-                // 绿色茎
+                // ==================== 绿色茎（宽5px高25px） ====================
                 ctx.fillStyle = '#228B22';
-                ctx.fillRect(-5, 0, 10, 40);
+                ctx.fillRect(-2.5, 0, 5, 25);
 
-                // 身体（圆形）
+                // ==================== 两片叶子 ====================
+                ctx.fillStyle = '#32CD32';
+                
+                // 左叶
+                ctx.save();
+                ctx.translate(-6, 8);
+                ctx.rotate(-25 * Math.PI / 180);
                 ctx.beginPath();
-                ctx.arc(0, -10, 25, 0, Math.PI * 2);
+                ctx.ellipse(0, 0, 8, 4, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+                
+                // 右叶
+                ctx.save();
+                ctx.translate(6, 8);
+                ctx.rotate(25 * Math.PI / 180);
+                ctx.beginPath();
+                ctx.ellipse(0, 0, 8, 4, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+
+                // ==================== 头部浮动偏移 ====================
+                ctx.translate(0, headOffsetY);
+
+                // ==================== 绿色圆形头部（半径16px） ====================
+                ctx.beginPath();
+                ctx.arc(0, -10, 16, 0, Math.PI * 2);
                 ctx.fillStyle = '#90EE90';
                 ctx.fill();
                 ctx.strokeStyle = '#228B22';
-                ctx.lineWidth = 3;
+                ctx.lineWidth = 2;
                 ctx.stroke();
 
-                // 嘴巴
-                if (this.isMouthOpen) {
-                    // 张开状态
-                    ctx.beginPath();
-                    ctx.arc(10, -10, 10, -Math.PI / 2, Math.PI / 2, false);
-                    ctx.fillStyle = '#000';
-                    ctx.fill();
-                } else {
-                    // 闭合状态
-                    ctx.beginPath();
-                    ctx.arc(15, -10, 8, 0, Math.PI * 2);
-                    ctx.fillStyle = '#228B22';
-                    ctx.fill();
-                }
-
-                // 眼睛
-                ctx.beginPath();
-                ctx.arc(-5, -20, 5, 0, Math.PI * 2);
+                // ==================== 眼睛 ====================
                 ctx.fillStyle = '#000';
+                ctx.beginPath();
+                ctx.arc(-4, -14, 3, 0, Math.PI * 2);
                 ctx.fill();
                 ctx.beginPath();
-                ctx.arc(-3, -21, 2, 0, Math.PI * 2);
+                ctx.arc(-2, -15, 1.5, 0, Math.PI * 2);
                 ctx.fillStyle = '#fff';
                 ctx.fill();
+
+                // ==================== 深绿色嘴巴（右侧突出8px的矩形，发射时张开0.2秒） ====================
+                if (this.isMouthOpen) {
+                    // 张开状态：嘴巴张开
+                    ctx.fillStyle = '#1B5E20';
+                    ctx.fillRect(10, -14, 8, 8);
+                    // 内部黑色
+                    ctx.fillStyle = '#000';
+                    ctx.fillRect(12, -12, 4, 4);
+                } else {
+                    // 闭合状态：右侧突出8px的矩形
+                    ctx.fillStyle = '#228B22';
+                    ctx.fillRect(10, -14, 8, 8);
+                    ctx.strokeStyle = '#1B5E20';
+                    ctx.lineWidth = 1;
+                    ctx.strokeRect(10, -14, 8, 8);
+                }
 
                 ctx.restore();
             }
 
             drawWallnut() {
-                // 坚果墙：棕色圆形
+                // ==================== 视觉修复 - 坚果墙重做 ====================
+                // 棕色圆形（半径20px），表面画2-3条深棕色裂纹线
+                // 被啃时整体棕色闪烁
+                
                 ctx.save();
 
-                // 主体
+                // ==================== 棕色圆形（半径20px） ====================
                 ctx.beginPath();
-                ctx.arc(0, -10, 35, 0, Math.PI * 2);
+                ctx.arc(0, -10, 20, 0, Math.PI * 2);
                 ctx.fillStyle = '#8B4513';
                 ctx.fill();
                 ctx.strokeStyle = '#5D3A1A';
-                ctx.lineWidth = 4;
+                ctx.lineWidth = 3;
                 ctx.stroke();
 
-                // 纹理线条
-                ctx.strokeStyle = '#A0522D';
+                // ==================== 2-3条深棕色裂纹线 ====================
+                ctx.strokeStyle = '#4E342E';
                 ctx.lineWidth = 2;
                 
-                // 水平纹理
+                // 裂纹1
                 ctx.beginPath();
-                ctx.arc(0, -10, 25, -Math.PI * 0.8, -Math.PI * 0.2);
+                ctx.moveTo(-10, -20);
+                ctx.lineTo(-5, -10);
+                ctx.lineTo(-8, 0);
+                ctx.stroke();
+                
+                // 裂纹2
+                ctx.beginPath();
+                ctx.moveTo(8, -18);
+                ctx.lineTo(5, -5);
+                ctx.lineTo(10, 5);
+                ctx.stroke();
+                
+                // 裂纹3
+                ctx.beginPath();
+                ctx.moveTo(-3, -25);
+                ctx.lineTo(0, -15);
+                ctx.lineTo(3, -5);
                 ctx.stroke();
 
-                ctx.beginPath();
-                ctx.arc(0, -10, 25, Math.PI * 0.2, Math.PI * 0.8);
-                ctx.stroke();
-
-                // 眼睛（可爱的表情）
-                ctx.beginPath();
-                ctx.arc(-10, -20, 4, 0, Math.PI * 2);
+                // ==================== 眼睛 ====================
                 ctx.fillStyle = '#000';
+                ctx.beginPath();
+                ctx.arc(-7, -12, 2.5, 0, Math.PI * 2);
                 ctx.fill();
                 ctx.beginPath();
-                ctx.arc(10, -20, 4, 0, Math.PI * 2);
-                ctx.fillStyle = '#000';
+                ctx.arc(7, -12, 2.5, 0, Math.PI * 2);
                 ctx.fill();
 
                 ctx.restore();
@@ -396,6 +520,9 @@
 
             takeDamage(damage) {
                 this.health -= damage;
+                // ==================== 植物修复 - 被啃时白色闪烁0.1秒 ====================
+                this.isFlashing = true;
+                this.flashTime = 0;
             }
         }
 
@@ -404,13 +531,14 @@
          * 负责：僵尸绘制、移动、攻击植物
          */
         class Zombie {
-            constructor(type, row) {
+            constructor(type, row, customSpeed = null) {
                 this.type = type;
                 this.row = row;
                 this.config = ZOMBIES_CONFIG[type];
                 this.health = this.config.health;
                 this.maxHealth = this.config.health;
-                this.speed = this.config.speed;
+                // ==================== 数值平衡调整 - 自定义速度 ====================
+                this.speed = customSpeed !== null ? customSpeed : this.config.speed;
                 
                 // 初始位置（右侧外）
                 this.x = CONFIG.CANVAS_WIDTH + 40;
@@ -419,6 +547,7 @@
                 // 动画相关
                 this.animationTime = 0;
                 this.legPhase = 0; // 0: 左腿在前, 1: 右腿在前
+                this.armPhase = 0; // 手臂抖动相位
                 
                 // 闪烁效果
                 this.isFlashing = false;
@@ -432,7 +561,12 @@
 
             update(deltaTime) {
                 this.animationTime += deltaTime;
-                this.legPhase = Math.floor(this.animationTime / 150) % 2; // 每150ms切换一次腿部
+                // ==================== 视觉修复 - 腿部动画8帧切换 ====================
+                // 假设60fps，8帧约133ms
+                this.legPhase = Math.floor(this.animationTime / 133) % 2;
+                
+                // ==================== 视觉修复 - 手臂抖动4帧切换 ====================
+                this.armPhase = Math.floor(this.animationTime / 67) % 2;
 
                 // 检查是否死亡
                 if (this.health <= 0) {
@@ -447,10 +581,10 @@
                     return true; // 游戏结束，先不删除
                 }
 
-                // 闪烁效果更新
+                // ==================== 豌豆碰撞修复 - 闪烁时间从0.1秒改为0.15秒 ====================
                 if (this.isFlashing) {
                     this.flashTime += deltaTime;
-                    if (this.flashTime > 100) { // 0.1秒后停止闪烁
+                    if (this.flashTime > 150) { // 0.15秒后停止闪烁
                         this.isFlashing = false;
                     }
                 }
@@ -508,14 +642,15 @@
                 ctx.save();
                 ctx.translate(this.x, this.y);
 
-                // 绘制血量条
-                if (this.health < this.maxHealth) {
-                    ctx.fillStyle = '#333';
-                    ctx.fillRect(-30, -70, 60, 8);
-                    ctx.fillStyle = '#FF5722';
-                    const healthPercent = this.health / this.maxHealth;
-                    ctx.fillRect(-30, -70, 60 * healthPercent, 8);
-                }
+                // ==================== 视觉修复 - 血条始终显示 ====================
+                // 头顶30px宽红色血条（高度4px），始终跟随僵尸位置
+                const healthPercent = this.health / this.maxHealth;
+                // 血条背景
+                ctx.fillStyle = '#333';
+                ctx.fillRect(-15, -65, 30, 4);
+                // 血条前景
+                ctx.fillStyle = '#FF5722';
+                ctx.fillRect(-15, -65, 30 * healthPercent, 4);
 
                 // 闪烁效果：如果在闪烁，画成白色
                 if (this.isFlashing) {
@@ -528,15 +663,56 @@
             }
 
             drawZombieBody() {
-                // 身体
-                ctx.fillStyle = this.config.color;
-                ctx.strokeStyle = '#333';
-                ctx.lineWidth = 2;
+                // ==================== 视觉修复 - 普通僵尸重做 ====================
+                // 基础颜色
+                const baseColor = this.type === 'normal' ? '#9e9e9e' : this.config.color;
+                ctx.fillStyle = baseColor;
+                ctx.strokeStyle = '#555';
+                ctx.lineWidth = 1;
 
-                // 头部
+                // ==================== 身体躯干 ====================
+                // 灰色身体（#9e9e9e）
+                ctx.fillRect(-12, -20, 24, 35);
+                ctx.strokeRect(-12, -20, 24, 35);
+
+                // ==================== 棕色破外套 ====================
+                // 身体两侧画不规则棕色块
+                ctx.fillStyle = '#795548';
+                
+                // 左侧破外套
+                ctx.beginPath();
+                ctx.moveTo(-12, -15);
+                ctx.lineTo(-18, -10);
+                ctx.lineTo(-18, 5);
+                ctx.lineTo(-12, 10);
+                ctx.closePath();
+                ctx.fill();
+                
+                // 右侧破外套
+                ctx.beginPath();
+                ctx.moveTo(12, -15);
+                ctx.lineTo(18, -10);
+                ctx.lineTo(18, 5);
+                ctx.lineTo(12, 10);
+                ctx.closePath();
+                ctx.fill();
+
+                // ==================== 红色领带（胸前V形） ====================
+                ctx.fillStyle = '#F44336';
+                ctx.beginPath();
+                ctx.moveTo(0, -15);
+                ctx.lineTo(-5, -5);
+                ctx.lineTo(0, 5);
+                ctx.lineTo(5, -5);
+                ctx.closePath();
+                ctx.fill();
+
+                // ==================== 头部 ====================
+                ctx.fillStyle = baseColor;
                 ctx.beginPath();
                 ctx.arc(0, -35, 15, 0, Math.PI * 2);
                 ctx.fill();
+                ctx.strokeStyle = '#555';
                 ctx.stroke();
 
                 // 如果有路障或铁桶，画在头上
@@ -561,60 +737,70 @@
                     ctx.strokeRect(-15, -70, 30, 15);
                 }
 
-                // 眼睛
+                // ==================== 眼睛：黑色圆形眼睛，白色眼白 ====================
+                // 左眼
+                ctx.fillStyle = '#fff';
+                ctx.beginPath();
+                ctx.arc(-5, -38, 4, 0, Math.PI * 2);
+                ctx.fill();
                 ctx.fillStyle = '#000';
                 ctx.beginPath();
-                ctx.arc(-5, -38, 3, 0, Math.PI * 2);
+                ctx.arc(-5, -38, 2.5, 0, Math.PI * 2);
                 ctx.fill();
+                
+                // 右眼
+                ctx.fillStyle = '#fff';
                 ctx.beginPath();
-                ctx.arc(5, -38, 3, 0, Math.PI * 2);
+                ctx.arc(5, -38, 4, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = '#000';
+                ctx.beginPath();
+                ctx.arc(5, -38, 2.5, 0, Math.PI * 2);
                 ctx.fill();
 
-                // 身体躯干
-                ctx.fillStyle = this.type === 'normal' ? '#808080' : this.config.color;
-                ctx.fillRect(-12, -20, 24, 35);
-                ctx.strokeStyle = '#333';
-                ctx.strokeRect(-12, -20, 24, 35);
+                // ==================== 嘴巴张开（黑色弧形） ====================
+                ctx.strokeStyle = '#000';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.arc(0, -28, 5, 0, Math.PI, false);
+                ctx.stroke();
 
-                // 手臂（伸出攻击姿态）
-                ctx.fillStyle = this.type === 'normal' ? '#808080' : this.config.color;
+                // ==================== 手臂：向前伸直，啃食时抖动 ====================
+                ctx.fillStyle = baseColor;
+                const armOffset = this.isAttacking && this.armPhase === 1 ? -3 : 0;
                 
-                if (this.isAttacking) {
-                    // 攻击时手臂向前伸
-                    ctx.fillRect(-25, -15, 15, 8);
-                    ctx.fillRect(10, -15, 15, 8);
-                } else {
-                    // 移动时手臂摆动
-                    const armSwing = Math.sin(this.animationTime * 0.01) * 10;
-                    ctx.save();
-                    ctx.translate(-12, -10);
-                    ctx.rotate(armSwing * Math.PI / 180);
-                    ctx.fillRect(-15, 0, 15, 8);
-                    ctx.restore();
-                    
-                    ctx.save();
-                    ctx.translate(12, -10);
-                    ctx.rotate(-armSwing * Math.PI / 180);
-                    ctx.fillRect(0, 0, 15, 8);
-                    ctx.restore();
-                }
+                // 左臂
+                ctx.save();
+                ctx.translate(-12, -10 + armOffset);
+                ctx.fillRect(-18, -3, 18, 6);
+                ctx.restore();
+                
+                // 右臂
+                ctx.save();
+                ctx.translate(12, -10 - armOffset);
+                ctx.fillRect(0, -3, 18, 6);
+                ctx.restore();
 
-                // 腿部（交替迈步）
-                ctx.fillStyle = this.type === 'normal' ? '#808080' : this.config.color;
+                // ==================== 腿部：交替迈步，不同灰度区分前后 ====================
+                // 左腿在前：颜色深（#757575），位置靠前
+                // 右腿在前：颜色深（#757575），位置靠前
                 
-                // 左腿
+                const frontColor = '#757575'; // 深色（前腿）
+                const backColor = '#bdbdbd';  // 浅色（后腿）
+                
                 if (this.legPhase === 0) {
-                    ctx.fillStyle = '#666'; // 深一点
-                }
-                ctx.fillRect(-10, 15, 8, 25);
-                
-                // 右腿
-                if (this.legPhase === 1) {
-                    ctx.fillStyle = '#666'; // 深一点
+                    // 左腿在前
+                    ctx.fillStyle = frontColor;
+                    ctx.fillRect(-10, 15, 8, 25);
+                    ctx.fillStyle = backColor;
+                    ctx.fillRect(2, 15, 8, 25);
                 } else {
-                    ctx.fillStyle = this.type === 'normal' ? '#808080' : this.config.color;
+                    // 右腿在前
+                    ctx.fillStyle = backColor;
+                    ctx.fillRect(-10, 15, 8, 25);
+                    ctx.fillStyle = frontColor;
+                    ctx.fillRect(2, 15, 8, 25);
                 }
-                ctx.fillRect(2, 15, 8, 25);
             }
 
             takeDamage(damage) {
@@ -635,7 +821,8 @@
                 this.row = row;
                 this.speed = speed;
                 this.damage = damage;
-                this.radius = 4;
+                // ==================== 豌豆发射修复 - 半径从4px改为5px ====================
+                this.radius = 5;
             }
 
             update(deltaTime) {
@@ -647,16 +834,31 @@
                     return false; // 标记为需要移除
                 }
 
-                // 检查碰撞：是否击中僵尸
+                // ==================== 豌豆碰撞修复 - 精确碰撞判定 ====================
+                // 碰撞判定：豌豆圆心与僵尸矩形边界距离 <= 5px 时判定命中
                 for (const zombie of gameState.zombies) {
                     if (zombie.row === this.row) {
-                        // 简单碰撞检测：距离检测
-                        const dx = this.x - zombie.x;
-                        const dy = this.y - zombie.y;
+                        // 简化的僵尸矩形边界（假设僵尸宽度约30px，高度约60px）
+                        const zombieLeft = zombie.x - 15;
+                        const zombieRight = zombie.x + 15;
+                        const zombieTop = zombie.y - 30;
+                        const zombieBottom = zombie.y + 30;
+                        
+                        // 检查豌豆是否与僵尸矩形碰撞
+                        // 找到矩形上离豌豆圆心最近的点
+                        let closestX = Math.max(zombieLeft, Math.min(this.x, zombieRight));
+                        let closestY = Math.max(zombieTop, Math.min(this.y, zombieBottom));
+                        
+                        // 计算距离
+                        const dx = this.x - closestX;
+                        const dy = this.y - closestY;
                         const distance = Math.sqrt(dx * dx + dy * dy);
                         
-                        if (distance < 30) { // 击中判定范围
+                        // ==================== 碰撞判定：距离 <= 5px ====================
+                        if (distance <= 5) {
                             zombie.takeDamage(this.damage);
+                            // ==================== 控制台调试输出 ====================
+                            console.log(`Hit! Zombie HP: ${zombie.health}`);
                             return false; // 豌豆消失
                         }
                     }
@@ -668,19 +870,17 @@
             draw() {
                 ctx.save();
                 
+                // ==================== 豌豆绘制修复 - 绿色实心圆 + 1px白色高光 ====================
                 // 绿色豌豆
                 ctx.beginPath();
                 ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
                 ctx.fillStyle = '#228B22';
                 ctx.fill();
-                ctx.strokeStyle = '#006400';
-                ctx.lineWidth = 1;
-                ctx.stroke();
                 
-                // 高光
+                // 1px白色高光（确保在绿色草地上肉眼可见）
                 ctx.beginPath();
-                ctx.arc(this.x - 1, this.y - 1, 1.5, 0, Math.PI * 2);
-                ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+                ctx.arc(this.x - 1, this.y - 1, 1, 0, Math.PI * 2);
+                ctx.fillStyle = 'rgba(255, 255, 255, 1)';
                 ctx.fill();
 
                 ctx.restore();
@@ -696,14 +896,28 @@
                 this.x = x;
                 this.y = y;
                 this.autoCollect = autoCollect;
-                this.radius = 8;
+                // ==================== 阳光修复 - 半径从8px改为10px ====================
+                this.radius = 10;
                 this.fallSpeed = 0.5;
                 this.isCollected = false;
+                
+                // ==================== 阳光修复 - 飞行动画相关 ====================
+                this.isFlying = false;
+                this.flyStartTime = 0;
+                this.flyStartX = 0;
+                this.flyStartY = 0;
+                this.flyTargetX = 30; // 顶部阳光计数器位置
+                this.flyTargetY = 30;
                 
                 // 缩放动画
                 this.scale = 1.0;
                 this.scalePhase = 0; // 0: 放大, 1: 缩小, 2: 结束
                 this.scaleTime = 0;
+                
+                // ==================== 阳光修复 - 自动收集计时器 ====================
+                // 向日葵产的阳光：停留3秒后自动收集
+                this.spawnTime = Date.now();
+                this.autoCollectDelay = 3000; // 3秒
                 
                 // 如果是自然掉落，目标位置在底部
                 if (!autoCollect) {
@@ -736,10 +950,31 @@
                     return false; // 标记为需要移除
                 }
 
-                // 自动收集的阳光：缓慢向上升起然后消失
+                // ==================== 阳光修复 - 飞行动画 ====================
+                if (this.isFlying) {
+                    const now = Date.now();
+                    const flyElapsed = now - this.flyStartTime;
+                    const flyDuration = 300; // 0.3秒飞行动画
+                    
+                    if (flyElapsed >= flyDuration) {
+                        // 飞行结束，收集阳光
+                        gameState.sun += CONFIG.SUN_VALUE;
+                        return false;
+                    }
+                    
+                    // 线性插值飞行动画
+                    const progress = flyElapsed / flyDuration;
+                    this.x = this.flyStartX + (this.flyTargetX - this.flyStartX) * progress;
+                    this.y = this.flyStartY + (this.flyTargetY - this.flyStartY) * progress;
+                    
+                    return true;
+                }
+
+                // ==================== 阳光修复 - 向日葵产的阳光停留3秒后自动收集 ====================
                 if (this.autoCollect) {
-                    this.y -= 1;
-                    if (this.y < this.y - 50) {
+                    const now = Date.now();
+                    if (now - this.spawnTime >= this.autoCollectDelay) {
+                        // 3秒后自动收集
                         gameState.sun += CONFIG.SUN_VALUE;
                         return false;
                     }
@@ -769,7 +1004,7 @@
                 ctx.translate(this.x, this.y);
                 ctx.scale(this.scale, this.scale);
 
-                // 黄色太阳
+                // ==================== 阳光修复 - 黄色太阳（半径10px） ====================
                 ctx.beginPath();
                 ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
                 ctx.fillStyle = '#FFD700';
@@ -785,8 +1020,8 @@
                     const angle = (i * Math.PI * 2) / 8;
                     const x1 = Math.cos(angle) * (this.radius + 3);
                     const y1 = Math.sin(angle) * (this.radius + 3);
-                    const x2 = Math.cos(angle) * (this.radius + 8);
-                    const y2 = Math.sin(angle) * (this.radius + 8);
+                    const x2 = Math.cos(angle) * (this.radius + 10);
+                    const y2 = Math.sin(angle) * (this.radius + 10);
                     
                     ctx.beginPath();
                     ctx.moveTo(x1, y1);
@@ -798,9 +1033,14 @@
             }
 
             collect() {
-                if (!this.isCollected) {
+                if (!this.isCollected && !this.isFlying) {
                     this.isCollected = true;
-                    gameState.sun += CONFIG.SUN_VALUE;
+                    // ==================== 阳光修复 - 飞行动画 ====================
+                    // 点击后阳光飞向顶部阳光计数器（0.3秒飞行动画）
+                    this.isFlying = true;
+                    this.flyStartTime = Date.now();
+                    this.flyStartX = this.x;
+                    this.flyStartY = this.y;
                     return true;
                 }
                 return false;
@@ -810,7 +1050,8 @@
                 const dx = px - this.x;
                 const dy = py - this.y;
                 const distance = Math.sqrt(dx * dx + dy * dy);
-                return distance < this.radius + 10; // 稍微扩大点击范围
+                // ==================== 阳光修复 - 扩大点击范围 ====================
+                return distance < this.radius + 15;
             }
         }
 
@@ -865,7 +1106,7 @@
             gameState.suns.push(sun);
         }
 
-        function spawnZombie() {
+        function spawnZombie(isWave1 = false) {
             // 根据波次决定生成什么僵尸
             const wave = gameState.wave;
             let type = 'normal';
@@ -891,7 +1132,14 @@
             // 随机行
             const row = Math.floor(Math.random() * CONFIG.ROWS);
             
-            const zombie = new Zombie(type, row);
+            // ==================== 数值平衡调整 - 波次1速度调整 ====================
+            // 波次1的普通僵尸速度从0.8px/帧降到0.5px/帧
+            let customSpeed = null;
+            if (isWave1 && type === 'normal') {
+                customSpeed = 0.5;
+            }
+            
+            const zombie = new Zombie(type, row, customSpeed);
             gameState.zombies.push(zombie);
         }
 
@@ -899,12 +1147,53 @@
             const now = Date.now();
             const elapsed = now - gameState.waveStartTime;
             
+            // ==================== 数值平衡调整 - 波次1特殊处理 ====================
+            if (gameState.wave === 1) {
+                // 波次1：前10秒不生成任何僵尸
+                if (elapsed < CONFIG.WAVE_1_DELAY) {
+                    // 检查本波是否结束
+                    if (elapsed >= CONFIG.WAVE_DURATION) {
+                        gameState.wave++;
+                        gameState.waveStartTime = now;
+                        gameState.lastZombieSpawnTime = null;
+                    }
+                    return;
+                }
+                
+                // 波次1：只生成2只僵尸，间隔8秒
+                if (gameState.wave1ZombieCount >= CONFIG.WAVE_1_MAX_ZOMBIES) {
+                    // 检查本波是否结束
+                    if (elapsed >= CONFIG.WAVE_DURATION) {
+                        gameState.wave++;
+                        gameState.waveStartTime = now;
+                        gameState.lastZombieSpawnTime = null;
+                    }
+                    return;
+                }
+                
+                // 波次1：间隔8秒生成
+                if (!gameState.lastZombieSpawnTime || now - gameState.lastZombieSpawnTime > CONFIG.WAVE_1_SPAWN_INTERVAL) {
+                    spawnZombie(true); // 传入参数表示是波次1
+                    gameState.wave1ZombieCount++;
+                    gameState.lastZombieSpawnTime = now;
+                }
+                
+                // 检查本波是否结束
+                if (elapsed >= CONFIG.WAVE_DURATION) {
+                    gameState.wave++;
+                    gameState.waveStartTime = now;
+                    gameState.lastZombieSpawnTime = null;
+                }
+                return;
+            }
+            
+            // ==================== 其他波次的正常逻辑 ====================
             // 检查是否需要生成新僵尸（根据波次调整频率）
             // 波次越高，生成间隔越短
             const spawnInterval = Math.max(2000, 5000 - (gameState.wave - 1) * 500);
             
             if (!gameState.lastZombieSpawnTime || now - gameState.lastZombieSpawnTime > spawnInterval) {
-                spawnZombie();
+                spawnZombie(false);
                 gameState.lastZombieSpawnTime = now;
             }
 
@@ -1170,6 +1459,13 @@
                 const isSelected = gameState.selectedPlant === type;
                 const canAfford = gameState.sun >= config.cost;
 
+                ctx.save();
+                
+                // ==================== 卡片修复 - 阳光不足时透明度0.5 ====================
+                if (!canAfford) {
+                    ctx.globalAlpha = 0.5;
+                }
+
                 // 卡片背景
                 ctx.fillStyle = canAfford ? '#4a4a6a' : '#3a3a4a';
                 ctx.fillRect(startX, y, cardWidth, cardHeight);
@@ -1223,7 +1519,7 @@
                 ctx.fillText(config.name, startX + 80, y + 15);
 
                 // 阳光消耗
-                ctx.fillStyle = '#FFD700';
+                ctx.fillStyle = canAfford ? '#FFD700' : '#888';
                 ctx.font = 'bold 16px Arial';
                 ctx.fillText(`${config.cost} ☀`, startX + 80, y + 40);
 
@@ -1231,6 +1527,8 @@
                 ctx.fillStyle = '#aaa';
                 ctx.font = '11px Arial';
                 ctx.fillText(config.description, startX + 80, y + 65);
+
+                ctx.restore();
 
                 y += cardHeight + spacing;
             }
@@ -1437,6 +1735,16 @@
             const rect = canvas.getBoundingClientRect();
             mouseX = e.clientX - rect.left;
             mouseY = e.clientY - rect.top;
+            
+            // ==================== 阳光修复 - 鼠标悬停在阳光上时光标变手型 ====================
+            let hoveringSun = false;
+            for (const sun of gameState.suns) {
+                if (!sun.autoCollect && !sun.isFlying && sun.containsPoint(mouseX, mouseY)) {
+                    hoveringSun = true;
+                    break;
+                }
+            }
+            canvas.style.cursor = hoveringSun ? 'pointer' : 'default';
         });
 
         canvas.addEventListener('click', (e) => {
@@ -1515,7 +1823,7 @@
 
         // 提示信息
         console.log('植物大战僵尸简化版已启动！');
-        console.log('初始阳光: 150，可以种植1棵向日葵(50) + 1棵豌豆射手(100)');
+        console.log('初始阳光: 200，可以种植1棵向日葵(50) + 1棵豌豆射手(100) + 1棵坚果墙(50)');
     </script>
 </body>
 </html>
