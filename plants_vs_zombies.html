@@ -1,0 +1,1521 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>植物大战僵尸 - 简化版</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            background-color: #1a1a2e;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+        #gameCanvas {
+            border: 3px solid #4a4a6a;
+            border-radius: 8px;
+            box-shadow: 0 0 20px rgba(0, 0, 0, 0.5);
+        }
+    </style>
+</head>
+<body>
+    <canvas id="gameCanvas" width="1000" height="600"></canvas>
+
+    <script>
+        // 获取 Canvas 和上下文
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+
+        // ==================== 游戏常量配置 ====================
+        const CONFIG = {
+            CANVAS_WIDTH: 1000,
+            CANVAS_HEIGHT: 600,
+            SIDEBAR_WIDTH: 200,
+            BATTLEFIELD_WIDTH: 800,
+            ROWS: 5,
+            COLS: 9,
+            CELL_WIDTH: 80,
+            CELL_HEIGHT: 100,
+            INITIAL_SUN: 150,
+            SUN_VALUE: 25,
+            WAVE_DURATION: 30000, // 每波30秒
+        };
+
+        // 植物配置
+        const PLANTS_CONFIG = {
+            sunflower: {
+                name: '向日葵',
+                cost: 50,
+                health: 100,
+                color: '#FFD700',
+                sunProductionInterval: 8000,
+                description: '每8秒产生阳光'
+            },
+            peashooter: {
+                name: '豌豆射手',
+                cost: 100,
+                health: 100,
+                color: '#90EE90',
+                attackInterval: 1500,
+                bulletSpeed: 4,
+                bulletDamage: 20,
+                description: '每1.5秒发射豌豆'
+            },
+            wallnut: {
+                name: '坚果墙',
+                cost: 50,
+                health: 400,
+                color: '#8B4513',
+                description: '高血量防御植物'
+            }
+        };
+
+        // 僵尸配置
+        const ZOMBIES_CONFIG = {
+            normal: {
+                name: '普通僵尸',
+                health: 100,
+                speed: 0.8,
+                color: '#808080',
+                damage: 20,
+                attackInterval: 500
+            },
+            conehead: {
+                name: '路障僵尸',
+                health: 200,
+                speed: 1.2,
+                color: '#FF8C00',
+                damage: 20,
+                attackInterval: 500
+            },
+            buckethead: {
+                name: '铁桶僵尸',
+                health: 400,
+                speed: 0.6,
+                color: '#C0C0C0',
+                damage: 20,
+                attackInterval: 500
+            }
+        };
+
+        // ==================== 游戏状态 ====================
+        let gameState = {
+            sun: CONFIG.INITIAL_SUN,
+            wave: 1,
+            kills: 0,
+            selectedPlant: null,
+            isGameOver: false,
+            waveStartTime: Date.now(),
+            plants: [],
+            zombies: [],
+            bullets: [],
+            suns: [],
+            particles: [],
+            lastNaturalSunTime: Date.now(),
+            nextNaturalSunInterval: getRandomSunInterval()
+        };
+
+        // 战场网格：记录每个格子是否有植物
+        let battlefieldGrid = [];
+        for (let r = 0; r < CONFIG.ROWS; r++) {
+            battlefieldGrid[r] = [];
+            for (let c = 0; c < CONFIG.COLS; c++) {
+                battlefieldGrid[r][c] = null;
+            }
+        }
+
+        // 鼠标位置
+        let mouseX = 0;
+        let mouseY = 0;
+
+        // ==================== 工具函数 ====================
+        function getRandomSunInterval() {
+            // 5-8秒随机间隔
+            return 5000 + Math.random() * 3000;
+        }
+
+        function getGridCell(x, y) {
+            // 计算点击位置对应的草地格子
+            const gridX = x - CONFIG.SIDEBAR_WIDTH;
+            const col = Math.floor(gridX / CONFIG.CELL_WIDTH);
+            const row = Math.floor((y - 60) / CONFIG.CELL_HEIGHT); // 60px 是顶部状态栏高度
+            
+            if (row >= 0 && row < CONFIG.ROWS && col >= 0 && col < CONFIG.COLS) {
+                return { row, col };
+            }
+            return null;
+        }
+
+        function isInBattlefield(x, y) {
+            return x >= CONFIG.SIDEBAR_WIDTH && x < CONFIG.CANVAS_WIDTH &&
+                   y >= 60 && y < CONFIG.CANVAS_HEIGHT - 40; // 60px顶部，40px底部
+        }
+
+        // ==================== 核心类定义 ====================
+
+        /**
+         * 植物类
+         * 负责：植物绘制、状态更新、阳光产出/豌豆发射
+         */
+        class Plant {
+            constructor(type, row, col) {
+                this.type = type;
+                this.row = row;
+                this.col = col;
+                this.config = PLANTS_CONFIG[type];
+                this.health = this.config.health;
+                this.maxHealth = this.config.health;
+                
+                // 计算在画布上的位置
+                this.x = CONFIG.SIDEBAR_WIDTH + col * CONFIG.CELL_WIDTH + CONFIG.CELL_WIDTH / 2;
+                this.y = 60 + row * CONFIG.CELL_HEIGHT + CONFIG.CELL_HEIGHT / 2;
+                
+                // 动画相关
+                this.animationTime = 0;
+                this.isMouthOpen = false;
+                this.mouthOpenTime = 0;
+                
+                // 计时器
+                this.lastActionTime = Date.now();
+            }
+
+            update(deltaTime) {
+                this.animationTime += deltaTime;
+                
+                // 检查是否死亡
+                if (this.health <= 0) {
+                    return false; // 标记为需要移除
+                }
+
+                // 检查冷却时间，执行对应动作
+                const now = Date.now();
+                
+                if (this.type === 'sunflower') {
+                    // 向日葵产阳光
+                    if (now - this.lastActionTime >= this.config.sunProductionInterval) {
+                        this.produceSun();
+                        this.lastActionTime = now;
+                    }
+                } else if (this.type === 'peashooter') {
+                    // 豌豆射手发射豌豆
+                    if (now - this.lastActionTime >= this.config.attackInterval) {
+                        if (this.hasZombieInRow()) {
+                            this.shoot();
+                            this.isMouthOpen = true;
+                            this.mouthOpenTime = 0;
+                        }
+                        this.lastActionTime = now;
+                    }
+                    
+                    // 嘴巴张开状态更新
+                    if (this.isMouthOpen) {
+                        this.mouthOpenTime += deltaTime;
+                        if (this.mouthOpenTime > 200) { // 0.2秒后闭合
+                            this.isMouthOpen = false;
+                        }
+                    }
+                }
+
+                return true; // 继续存活
+            }
+
+            hasZombieInRow() {
+                // 检查同一行是否有僵尸在豌豆射手右侧
+                for (const zombie of gameState.zombies) {
+                    if (zombie.row === this.row && zombie.x > this.x) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            produceSun() {
+                // 在自身格子上方生成阳光，自动收集
+                const sun = new Sun(
+                    this.x,
+                    this.y - 30,
+                    true // 自动收集
+                );
+                gameState.suns.push(sun);
+            }
+
+            shoot() {
+                const bullet = new Bullet(
+                    this.x + 20,
+                    this.y,
+                    this.row,
+                    this.config.bulletSpeed,
+                    this.config.bulletDamage
+                );
+                gameState.bullets.push(bullet);
+            }
+
+            draw() {
+                ctx.save();
+                ctx.translate(this.x, this.y);
+
+                // 绘制血量条
+                if (this.health < this.maxHealth) {
+                    ctx.fillStyle = '#333';
+                    ctx.fillRect(-30, -55, 60, 8);
+                    ctx.fillStyle = '#4CAF50';
+                    const healthPercent = this.health / this.maxHealth;
+                    ctx.fillRect(-30, -55, 60 * healthPercent, 8);
+                }
+
+                if (this.type === 'sunflower') {
+                    this.drawSunflower();
+                } else if (this.type === 'peashooter') {
+                    this.drawPeashooter();
+                } else if (this.type === 'wallnut') {
+                    this.drawWallnut();
+                }
+
+                ctx.restore();
+            }
+
+            drawSunflower() {
+                // 向日葵：绿色茎 + 黄色花盘，轻微摇摆
+                const swingAngle = Math.sin(this.animationTime * 0.003) * 5 * Math.PI / 180;
+                
+                ctx.save();
+                ctx.rotate(swingAngle);
+
+                // 绿色茎
+                ctx.fillStyle = '#228B22';
+                ctx.fillRect(-5, 0, 10, 40);
+
+                // 黄色花盘
+                ctx.beginPath();
+                ctx.arc(0, -15, 20, 0, Math.PI * 2);
+                ctx.fillStyle = '#FFD700';
+                ctx.fill();
+                ctx.strokeStyle = '#DAA520';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+
+                // 花心
+                ctx.beginPath();
+                ctx.arc(0, -15, 8, 0, Math.PI * 2);
+                ctx.fillStyle = '#8B4513';
+                ctx.fill();
+
+                ctx.restore();
+            }
+
+            drawPeashooter() {
+                // 豌豆射手：绿色茎 + 圆形嘴巴
+                ctx.save();
+
+                // 绿色茎
+                ctx.fillStyle = '#228B22';
+                ctx.fillRect(-5, 0, 10, 40);
+
+                // 身体（圆形）
+                ctx.beginPath();
+                ctx.arc(0, -10, 25, 0, Math.PI * 2);
+                ctx.fillStyle = '#90EE90';
+                ctx.fill();
+                ctx.strokeStyle = '#228B22';
+                ctx.lineWidth = 3;
+                ctx.stroke();
+
+                // 嘴巴
+                if (this.isMouthOpen) {
+                    // 张开状态
+                    ctx.beginPath();
+                    ctx.arc(10, -10, 10, -Math.PI / 2, Math.PI / 2, false);
+                    ctx.fillStyle = '#000';
+                    ctx.fill();
+                } else {
+                    // 闭合状态
+                    ctx.beginPath();
+                    ctx.arc(15, -10, 8, 0, Math.PI * 2);
+                    ctx.fillStyle = '#228B22';
+                    ctx.fill();
+                }
+
+                // 眼睛
+                ctx.beginPath();
+                ctx.arc(-5, -20, 5, 0, Math.PI * 2);
+                ctx.fillStyle = '#000';
+                ctx.fill();
+                ctx.beginPath();
+                ctx.arc(-3, -21, 2, 0, Math.PI * 2);
+                ctx.fillStyle = '#fff';
+                ctx.fill();
+
+                ctx.restore();
+            }
+
+            drawWallnut() {
+                // 坚果墙：棕色圆形
+                ctx.save();
+
+                // 主体
+                ctx.beginPath();
+                ctx.arc(0, -10, 35, 0, Math.PI * 2);
+                ctx.fillStyle = '#8B4513';
+                ctx.fill();
+                ctx.strokeStyle = '#5D3A1A';
+                ctx.lineWidth = 4;
+                ctx.stroke();
+
+                // 纹理线条
+                ctx.strokeStyle = '#A0522D';
+                ctx.lineWidth = 2;
+                
+                // 水平纹理
+                ctx.beginPath();
+                ctx.arc(0, -10, 25, -Math.PI * 0.8, -Math.PI * 0.2);
+                ctx.stroke();
+
+                ctx.beginPath();
+                ctx.arc(0, -10, 25, Math.PI * 0.2, Math.PI * 0.8);
+                ctx.stroke();
+
+                // 眼睛（可爱的表情）
+                ctx.beginPath();
+                ctx.arc(-10, -20, 4, 0, Math.PI * 2);
+                ctx.fillStyle = '#000';
+                ctx.fill();
+                ctx.beginPath();
+                ctx.arc(10, -20, 4, 0, Math.PI * 2);
+                ctx.fillStyle = '#000';
+                ctx.fill();
+
+                ctx.restore();
+            }
+
+            takeDamage(damage) {
+                this.health -= damage;
+            }
+        }
+
+        /**
+         * 僵尸类
+         * 负责：僵尸绘制、移动、攻击植物
+         */
+        class Zombie {
+            constructor(type, row) {
+                this.type = type;
+                this.row = row;
+                this.config = ZOMBIES_CONFIG[type];
+                this.health = this.config.health;
+                this.maxHealth = this.config.health;
+                this.speed = this.config.speed;
+                
+                // 初始位置（右侧外）
+                this.x = CONFIG.CANVAS_WIDTH + 40;
+                this.y = 60 + row * CONFIG.CELL_HEIGHT + CONFIG.CELL_HEIGHT / 2;
+                
+                // 动画相关
+                this.animationTime = 0;
+                this.legPhase = 0; // 0: 左腿在前, 1: 右腿在前
+                
+                // 闪烁效果
+                this.isFlashing = false;
+                this.flashTime = 0;
+                
+                // 攻击相关
+                this.isAttacking = false;
+                this.attackingPlant = null;
+                this.lastAttackTime = Date.now();
+            }
+
+            update(deltaTime) {
+                this.animationTime += deltaTime;
+                this.legPhase = Math.floor(this.animationTime / 150) % 2; // 每150ms切换一次腿部
+
+                // 检查是否死亡
+                if (this.health <= 0) {
+                    this.deathEffect();
+                    gameState.kills++;
+                    return false; // 标记为需要移除
+                }
+
+                // 检查是否到达房子底线
+                if (this.x <= CONFIG.SIDEBAR_WIDTH + CONFIG.CELL_WIDTH / 2) {
+                    gameOver();
+                    return true; // 游戏结束，先不删除
+                }
+
+                // 闪烁效果更新
+                if (this.isFlashing) {
+                    this.flashTime += deltaTime;
+                    if (this.flashTime > 100) { // 0.1秒后停止闪烁
+                        this.isFlashing = false;
+                    }
+                }
+
+                // 检查碰撞：是否碰到植物
+                this.checkCollision();
+
+                if (this.isAttacking && this.attackingPlant) {
+                    // 攻击状态：停止移动，持续啃食
+                    const now = Date.now();
+                    if (now - this.lastAttackTime >= this.config.attackInterval) {
+                        this.attackingPlant.takeDamage(this.config.damage);
+                        this.lastAttackTime = now;
+                    }
+                } else {
+                    // 移动状态：向左移动
+                    this.x -= this.speed;
+                }
+
+                return true; // 继续存活
+            }
+
+            checkCollision() {
+                // 检查当前位置是否有植物
+                for (const plant of gameState.plants) {
+                    if (plant.row === this.row) {
+                        // 简单碰撞检测：x坐标重叠（僵尸左侧碰到植物右侧）
+                        if (Math.abs(this.x - plant.x) < 40) {
+                            this.isAttacking = true;
+                            this.attackingPlant = plant;
+                            return;
+                        }
+                    }
+                }
+                this.isAttacking = false;
+                this.attackingPlant = null;
+            }
+
+            deathEffect() {
+                // 掉落5个棕色小粒子
+                for (let i = 0; i < 5; i++) {
+                    const particle = new Particle(
+                        this.x,
+                        this.y,
+                        '#8B4513',
+                        Math.random() * 4 - 2, // 随机x速度
+                        Math.random() * -4 - 2, // 随机y速度（向上）
+                        1000
+                    );
+                    gameState.particles.push(particle);
+                }
+            }
+
+            draw() {
+                ctx.save();
+                ctx.translate(this.x, this.y);
+
+                // 绘制血量条
+                if (this.health < this.maxHealth) {
+                    ctx.fillStyle = '#333';
+                    ctx.fillRect(-30, -70, 60, 8);
+                    ctx.fillStyle = '#FF5722';
+                    const healthPercent = this.health / this.maxHealth;
+                    ctx.fillRect(-30, -70, 60 * healthPercent, 8);
+                }
+
+                // 闪烁效果：如果在闪烁，画成白色
+                if (this.isFlashing) {
+                    ctx.globalAlpha = 0.5;
+                }
+
+                this.drawZombieBody();
+
+                ctx.restore();
+            }
+
+            drawZombieBody() {
+                // 身体
+                ctx.fillStyle = this.config.color;
+                ctx.strokeStyle = '#333';
+                ctx.lineWidth = 2;
+
+                // 头部
+                ctx.beginPath();
+                ctx.arc(0, -35, 15, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+
+                // 如果有路障或铁桶，画在头上
+                if (this.type === 'conehead') {
+                    ctx.fillStyle = '#FF8C00';
+                    ctx.beginPath();
+                    ctx.moveTo(-12, -50);
+                    ctx.lineTo(12, -50);
+                    ctx.lineTo(0, -80);
+                    ctx.closePath();
+                    ctx.fill();
+                    ctx.strokeStyle = '#CC7000';
+                    ctx.stroke();
+                } else if (this.type === 'buckethead') {
+                    ctx.fillStyle = '#C0C0C0';
+                    ctx.beginPath();
+                    ctx.ellipse(0, -55, 18, 12, 0, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.fillRect(-15, -70, 30, 15);
+                    ctx.strokeStyle = '#888';
+                    ctx.lineWidth = 2;
+                    ctx.strokeRect(-15, -70, 30, 15);
+                }
+
+                // 眼睛
+                ctx.fillStyle = '#000';
+                ctx.beginPath();
+                ctx.arc(-5, -38, 3, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.arc(5, -38, 3, 0, Math.PI * 2);
+                ctx.fill();
+
+                // 身体躯干
+                ctx.fillStyle = this.type === 'normal' ? '#808080' : this.config.color;
+                ctx.fillRect(-12, -20, 24, 35);
+                ctx.strokeStyle = '#333';
+                ctx.strokeRect(-12, -20, 24, 35);
+
+                // 手臂（伸出攻击姿态）
+                ctx.fillStyle = this.type === 'normal' ? '#808080' : this.config.color;
+                
+                if (this.isAttacking) {
+                    // 攻击时手臂向前伸
+                    ctx.fillRect(-25, -15, 15, 8);
+                    ctx.fillRect(10, -15, 15, 8);
+                } else {
+                    // 移动时手臂摆动
+                    const armSwing = Math.sin(this.animationTime * 0.01) * 10;
+                    ctx.save();
+                    ctx.translate(-12, -10);
+                    ctx.rotate(armSwing * Math.PI / 180);
+                    ctx.fillRect(-15, 0, 15, 8);
+                    ctx.restore();
+                    
+                    ctx.save();
+                    ctx.translate(12, -10);
+                    ctx.rotate(-armSwing * Math.PI / 180);
+                    ctx.fillRect(0, 0, 15, 8);
+                    ctx.restore();
+                }
+
+                // 腿部（交替迈步）
+                ctx.fillStyle = this.type === 'normal' ? '#808080' : this.config.color;
+                
+                // 左腿
+                if (this.legPhase === 0) {
+                    ctx.fillStyle = '#666'; // 深一点
+                }
+                ctx.fillRect(-10, 15, 8, 25);
+                
+                // 右腿
+                if (this.legPhase === 1) {
+                    ctx.fillStyle = '#666'; // 深一点
+                } else {
+                    ctx.fillStyle = this.type === 'normal' ? '#808080' : this.config.color;
+                }
+                ctx.fillRect(2, 15, 8, 25);
+            }
+
+            takeDamage(damage) {
+                this.health -= damage;
+                this.isFlashing = true;
+                this.flashTime = 0;
+            }
+        }
+
+        /**
+         * 子弹类
+         * 负责：豌豆绘制、移动、碰撞检测
+         */
+        class Bullet {
+            constructor(x, y, row, speed, damage) {
+                this.x = x;
+                this.y = y;
+                this.row = row;
+                this.speed = speed;
+                this.damage = damage;
+                this.radius = 4;
+            }
+
+            update(deltaTime) {
+                // 向右移动
+                this.x += this.speed;
+
+                // 检查是否飞出屏幕
+                if (this.x > CONFIG.CANVAS_WIDTH) {
+                    return false; // 标记为需要移除
+                }
+
+                // 检查碰撞：是否击中僵尸
+                for (const zombie of gameState.zombies) {
+                    if (zombie.row === this.row) {
+                        // 简单碰撞检测：距离检测
+                        const dx = this.x - zombie.x;
+                        const dy = this.y - zombie.y;
+                        const distance = Math.sqrt(dx * dx + dy * dy);
+                        
+                        if (distance < 30) { // 击中判定范围
+                            zombie.takeDamage(this.damage);
+                            return false; // 豌豆消失
+                        }
+                    }
+                }
+
+                return true; // 继续存在
+            }
+
+            draw() {
+                ctx.save();
+                
+                // 绿色豌豆
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fillStyle = '#228B22';
+                ctx.fill();
+                ctx.strokeStyle = '#006400';
+                ctx.lineWidth = 1;
+                ctx.stroke();
+                
+                // 高光
+                ctx.beginPath();
+                ctx.arc(this.x - 1, this.y - 1, 1.5, 0, Math.PI * 2);
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+                ctx.fill();
+
+                ctx.restore();
+            }
+        }
+
+        /**
+         * 阳光类
+         * 负责：阳光绘制、飘落、收集
+         */
+        class Sun {
+            constructor(x, y, autoCollect = false) {
+                this.x = x;
+                this.y = y;
+                this.autoCollect = autoCollect;
+                this.radius = 8;
+                this.fallSpeed = 0.5;
+                this.isCollected = false;
+                
+                // 缩放动画
+                this.scale = 1.0;
+                this.scalePhase = 0; // 0: 放大, 1: 缩小, 2: 结束
+                this.scaleTime = 0;
+                
+                // 如果是自然掉落，目标位置在底部
+                if (!autoCollect) {
+                    this.targetY = CONFIG.CANVAS_HEIGHT - 50;
+                }
+            }
+
+            update(deltaTime) {
+                // 缩放动画
+                if (this.scalePhase < 2) {
+                    this.scaleTime += deltaTime;
+                    if (this.scalePhase === 0) {
+                        // 放大阶段：1.0 -> 1.3
+                        this.scale = 1.0 + (this.scaleTime / 200) * 0.3;
+                        if (this.scaleTime >= 200) {
+                            this.scalePhase = 1;
+                            this.scaleTime = 0;
+                        }
+                    } else if (this.scalePhase === 1) {
+                        // 缩小阶段：1.3 -> 1.0
+                        this.scale = 1.3 - (this.scaleTime / 200) * 0.3;
+                        if (this.scaleTime >= 200) {
+                            this.scalePhase = 2;
+                            this.scale = 1.0;
+                        }
+                    }
+                }
+
+                if (this.isCollected) {
+                    return false; // 标记为需要移除
+                }
+
+                // 自动收集的阳光：缓慢向上升起然后消失
+                if (this.autoCollect) {
+                    this.y -= 1;
+                    if (this.y < this.y - 50) {
+                        gameState.sun += CONFIG.SUN_VALUE;
+                        return false;
+                    }
+                    return true;
+                }
+
+                // 自然掉落的阳光：向下飘落
+                if (this.y < this.targetY) {
+                    this.y += this.fallSpeed;
+                } else {
+                    // 到达底部，等待一会消失
+                    this.y = this.targetY;
+                    // 简单处理：到达底部后再存在5秒
+                    if (!this.fadeStartTime) {
+                        this.fadeStartTime = Date.now();
+                    }
+                    if (Date.now() - this.fadeStartTime > 5000) {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
+            draw() {
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                ctx.scale(this.scale, this.scale);
+
+                // 黄色太阳
+                ctx.beginPath();
+                ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
+                ctx.fillStyle = '#FFD700';
+                ctx.fill();
+                ctx.strokeStyle = '#DAA520';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+
+                // 光芒
+                ctx.strokeStyle = '#FFD700';
+                ctx.lineWidth = 2;
+                for (let i = 0; i < 8; i++) {
+                    const angle = (i * Math.PI * 2) / 8;
+                    const x1 = Math.cos(angle) * (this.radius + 3);
+                    const y1 = Math.sin(angle) * (this.radius + 3);
+                    const x2 = Math.cos(angle) * (this.radius + 8);
+                    const y2 = Math.sin(angle) * (this.radius + 8);
+                    
+                    ctx.beginPath();
+                    ctx.moveTo(x1, y1);
+                    ctx.lineTo(x2, y2);
+                    ctx.stroke();
+                }
+
+                ctx.restore();
+            }
+
+            collect() {
+                if (!this.isCollected) {
+                    this.isCollected = true;
+                    gameState.sun += CONFIG.SUN_VALUE;
+                    return true;
+                }
+                return false;
+            }
+
+            containsPoint(px, py) {
+                const dx = px - this.x;
+                const dy = py - this.y;
+                const distance = Math.sqrt(dx * dx + dy * dy);
+                return distance < this.radius + 10; // 稍微扩大点击范围
+            }
+        }
+
+        /**
+         * 粒子类
+         * 负责：僵尸死亡时的粒子效果
+         */
+        class Particle {
+            constructor(x, y, color, vx, vy, lifetime) {
+                this.x = x;
+                this.y = y;
+                this.color = color;
+                this.vx = vx;
+                this.vy = vy;
+                this.lifetime = lifetime;
+                this.startTime = Date.now();
+                this.gravity = 0.1;
+                this.size = 4;
+            }
+
+            update(deltaTime) {
+                // 检查是否过期
+                if (Date.now() - this.startTime > this.lifetime) {
+                    return false;
+                }
+
+                // 应用物理
+                this.vy += this.gravity;
+                this.x += this.vx;
+                this.y += this.vy;
+
+                return true;
+            }
+
+            draw() {
+                const elapsed = Date.now() - this.startTime;
+                const alpha = 1 - (elapsed / this.lifetime);
+
+                ctx.save();
+                ctx.globalAlpha = alpha;
+                ctx.fillStyle = this.color;
+                ctx.fillRect(this.x - this.size / 2, this.y - this.size / 2, this.size, this.size);
+                ctx.restore();
+            }
+        }
+
+        // ==================== 游戏逻辑函数 ====================
+
+        function spawnNaturalSun() {
+            const x = CONFIG.SIDEBAR_WIDTH + Math.random() * CONFIG.BATTLEFIELD_WIDTH;
+            const sun = new Sun(x, 60, false);
+            gameState.suns.push(sun);
+        }
+
+        function spawnZombie() {
+            // 根据波次决定生成什么僵尸
+            const wave = gameState.wave;
+            let type = 'normal';
+            
+            // 波次越高，僵尸越多，且出现更强的僵尸
+            // 第3波开始出现路障，第5波开始出现铁桶
+            
+            if (wave >= 5) {
+                // 可能生成铁桶
+                const rand = Math.random();
+                if (rand < 0.3) {
+                    type = 'buckethead';
+                } else if (rand < 0.6) {
+                    type = 'conehead';
+                }
+            } else if (wave >= 3) {
+                // 可能生成路障
+                if (Math.random() < 0.4) {
+                    type = 'conehead';
+                }
+            }
+
+            // 随机行
+            const row = Math.floor(Math.random() * CONFIG.ROWS);
+            
+            const zombie = new Zombie(type, row);
+            gameState.zombies.push(zombie);
+        }
+
+        function updateWave() {
+            const now = Date.now();
+            const elapsed = now - gameState.waveStartTime;
+            
+            // 检查是否需要生成新僵尸（根据波次调整频率）
+            // 波次越高，生成间隔越短
+            const spawnInterval = Math.max(2000, 5000 - (gameState.wave - 1) * 500);
+            
+            if (!gameState.lastZombieSpawnTime || now - gameState.lastZombieSpawnTime > spawnInterval) {
+                spawnZombie();
+                gameState.lastZombieSpawnTime = now;
+            }
+
+            // 检查本波是否结束
+            if (elapsed >= CONFIG.WAVE_DURATION) {
+                gameState.wave++;
+                gameState.waveStartTime = now;
+                gameState.lastZombieSpawnTime = null;
+            }
+        }
+
+        function gameOver() {
+            gameState.isGameOver = true;
+        }
+
+        function restartGame() {
+            // 重置游戏状态
+            gameState = {
+                sun: CONFIG.INITIAL_SUN,
+                wave: 1,
+                kills: 0,
+                selectedPlant: null,
+                isGameOver: false,
+                waveStartTime: Date.now(),
+                plants: [],
+                zombies: [],
+                bullets: [],
+                suns: [],
+                particles: [],
+                lastNaturalSunTime: Date.now(),
+                nextNaturalSunInterval: getRandomSunInterval()
+            };
+
+            // 重置战场网格
+            battlefieldGrid = [];
+            for (let r = 0; r < CONFIG.ROWS; r++) {
+                battlefieldGrid[r] = [];
+                for (let c = 0; c < CONFIG.COLS; c++) {
+                    battlefieldGrid[r][c] = null;
+                }
+            }
+        }
+
+        // ==================== 绘制函数 ====================
+
+        function drawBackground() {
+            // 整体背景
+            ctx.fillStyle = '#1a1a2e';
+            ctx.fillRect(0, 0, CONFIG.CANVAS_WIDTH, CONFIG.CANVAS_HEIGHT);
+
+            // 左侧植物选择栏背景
+            ctx.fillStyle = '#2a2a4a';
+            ctx.fillRect(0, 0, CONFIG.SIDEBAR_WIDTH, CONFIG.CANVAS_HEIGHT);
+
+            // 草地战场背景（深绿色）
+            ctx.fillStyle = '#2E7D32';
+            ctx.fillRect(CONFIG.SIDEBAR_WIDTH, 60, CONFIG.BATTLEFIELD_WIDTH, CONFIG.CANVAS_HEIGHT - 100);
+
+            // 画5行9列浅绿色方格
+            for (let r = 0; r < CONFIG.ROWS; r++) {
+                for (let c = 0; c < CONFIG.COLS; c++) {
+                    const x = CONFIG.SIDEBAR_WIDTH + c * CONFIG.CELL_WIDTH;
+                    const y = 60 + r * CONFIG.CELL_HEIGHT;
+                    
+                    // 浅绿色填充
+                    ctx.fillStyle = (r + c) % 2 === 0 ? '#4CAF50' : '#66BB6A';
+                    ctx.fillRect(x, y, CONFIG.CELL_WIDTH, CONFIG.CELL_HEIGHT);
+                    
+                    // 稍深绿色描边
+                    ctx.strokeStyle = '#1B5E20';
+                    ctx.lineWidth = 1;
+                    ctx.strokeRect(x, y, CONFIG.CELL_WIDTH, CONFIG.CELL_HEIGHT);
+                }
+            }
+
+            // 最左侧一列的房子底线和房子图标
+            for (let r = 0; r < CONFIG.ROWS; r++) {
+                const x = CONFIG.SIDEBAR_WIDTH;
+                const y = 60 + r * CONFIG.CELL_HEIGHT;
+                
+                // 红色虚线表示底线
+                ctx.setLineDash([5, 5]);
+                ctx.strokeStyle = '#FF5252';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(x + 40, y);
+                ctx.lineTo(x + 40, y + CONFIG.CELL_HEIGHT);
+                ctx.stroke();
+                ctx.setLineDash([]);
+                
+                // 简单的红色屋顶小房子图标（只在第一行画一个大的，其他行小的）
+                if (r === 0) {
+                    drawHouse(x + 20, y + 50);
+                }
+            }
+        }
+
+        function drawHouse(x, y) {
+            ctx.save();
+            ctx.translate(x, y);
+            
+            // 屋顶（红色三角形）
+            ctx.fillStyle = '#F44336';
+            ctx.beginPath();
+            ctx.moveTo(0, -20);
+            ctx.lineTo(-30, 0);
+            ctx.lineTo(30, 0);
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = '#D32F2F';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            
+            // 房子主体（棕色）
+            ctx.fillStyle = '#8D6E63';
+            ctx.fillRect(-25, 0, 50, 30);
+            ctx.strokeStyle = '#5D4037';
+            ctx.strokeRect(-25, 0, 50, 30);
+            
+            // 门
+            ctx.fillStyle = '#4E342E';
+            ctx.fillRect(-5, 10, 10, 20);
+            
+            // 窗户
+            ctx.fillStyle = '#81D4FA';
+            ctx.fillRect(-22, 5, 12, 12);
+            ctx.strokeStyle = '#4E342E';
+            ctx.strokeRect(-22, 5, 12, 12);
+            
+            ctx.fillRect(10, 5, 12, 12);
+            ctx.strokeRect(10, 5, 12, 12);
+            
+            ctx.restore();
+        }
+
+        function drawTopStatusBar() {
+            // 顶部状态栏背景
+            ctx.fillStyle = '#3a3a5a';
+            ctx.fillRect(0, 0, CONFIG.CANVAS_WIDTH, 60);
+            
+            // 分割线
+            ctx.strokeStyle = '#5a5a7a';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(0, 60);
+            ctx.lineTo(CONFIG.CANVAS_WIDTH, 60);
+            ctx.stroke();
+
+            // 左侧：阳光数量（黄色太阳图标 + 数字）
+            ctx.save();
+            ctx.translate(30, 30);
+            
+            // 太阳图标
+            ctx.beginPath();
+            ctx.arc(0, 0, 12, 0, Math.PI * 2);
+            ctx.fillStyle = '#FFD700';
+            ctx.fill();
+            ctx.strokeStyle = '#DAA520';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            
+            // 光芒
+            ctx.strokeStyle = '#FFD700';
+            ctx.lineWidth = 2;
+            for (let i = 0; i < 8; i++) {
+                const angle = (i * Math.PI * 2) / 8;
+                const x1 = Math.cos(angle) * 15;
+                const y1 = Math.sin(angle) * 15;
+                const x2 = Math.cos(angle) * 22;
+                const y2 = Math.sin(angle) * 22;
+                
+                ctx.beginPath();
+                ctx.moveTo(x1, y1);
+                ctx.lineTo(x2, y2);
+                ctx.stroke();
+            }
+            
+            // 阳光数字
+            ctx.fillStyle = '#fff';
+            ctx.font = 'bold 24px Arial';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(gameState.sun.toString(), 35, 0);
+            
+            ctx.restore();
+
+            // 中间：当前波次
+            ctx.save();
+            ctx.fillStyle = '#fff';
+            ctx.font = 'bold 20px Arial';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(`波次: ${gameState.wave}`, CONFIG.CANVAS_WIDTH / 2, 20);
+            ctx.restore();
+
+            // 右侧：击杀僵尸数
+            ctx.save();
+            ctx.fillStyle = '#fff';
+            ctx.font = 'bold 20px Arial';
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(`击杀: ${gameState.kills}`, CONFIG.CANVAS_WIDTH - 30, 20);
+            ctx.restore();
+        }
+
+        function drawBottomStatusBar() {
+            // 底部状态栏背景
+            ctx.fillStyle = '#3a3a5a';
+            ctx.fillRect(0, CONFIG.CANVAS_HEIGHT - 40, CONFIG.CANVAS_WIDTH, 40);
+            
+            // 分割线
+            ctx.strokeStyle = '#5a5a7a';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(0, CONFIG.CANVAS_HEIGHT - 40);
+            ctx.lineTo(CONFIG.CANVAS_WIDTH, CONFIG.CANVAS_HEIGHT - 40);
+            ctx.stroke();
+
+            // 波次进度条
+            const now = Date.now();
+            const elapsed = now - gameState.waveStartTime;
+            const progress = Math.min(elapsed / CONFIG.WAVE_DURATION, 1.0);
+            
+            const progressBarX = CONFIG.SIDEBAR_WIDTH + 50;
+            const progressBarY = CONFIG.CANVAS_HEIGHT - 30;
+            const progressBarWidth = CONFIG.BATTLEFIELD_WIDTH - 100;
+            const progressBarHeight = 20;
+            
+            // 背景条
+            ctx.fillStyle = '#2a2a4a';
+            ctx.fillRect(progressBarX, progressBarY, progressBarWidth, progressBarHeight);
+            
+            // 进度条
+            ctx.fillStyle = '#4CAF50';
+            ctx.fillRect(progressBarX, progressBarY, progressBarWidth * progress, progressBarHeight);
+            
+            // 边框
+            ctx.strokeStyle = '#5a5a7a';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(progressBarX, progressBarY, progressBarWidth, progressBarHeight);
+            
+            // 波次文字
+            ctx.fillStyle = '#fff';
+            ctx.font = 'bold 14px Arial';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(`波次 ${gameState.wave}`, progressBarX + progressBarWidth / 2, progressBarY + progressBarHeight / 2);
+        }
+
+        function drawPlantCards() {
+            // 绘制左侧植物卡片（纵向排列）
+            const cardWidth = 160;
+            const cardHeight = 100;
+            const startX = 20;
+            const startY = 80;
+            const spacing = 20;
+
+            let y = startY;
+            const plantTypes = ['sunflower', 'peashooter', 'wallnut'];
+
+            for (const type of plantTypes) {
+                const config = PLANTS_CONFIG[type];
+                const isSelected = gameState.selectedPlant === type;
+                const canAfford = gameState.sun >= config.cost;
+
+                // 卡片背景
+                ctx.fillStyle = canAfford ? '#4a4a6a' : '#3a3a4a';
+                ctx.fillRect(startX, y, cardWidth, cardHeight);
+
+                // 卡片边框
+                ctx.strokeStyle = isSelected ? '#FFD700' : (canAfford ? '#6a6a8a' : '#4a4a5a');
+                ctx.lineWidth = isSelected ? 4 : 2;
+                ctx.strokeRect(startX, y, cardWidth, cardHeight);
+
+                // 植物图标预览（简单绘制）
+                ctx.save();
+                ctx.translate(startX + 40, y + cardHeight / 2);
+                ctx.scale(0.8, 0.8);
+
+                if (type === 'sunflower') {
+                    // 向日葵
+                    ctx.beginPath();
+                    ctx.arc(0, -10, 15, 0, Math.PI * 2);
+                    ctx.fillStyle = '#FFD700';
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(0, -10, 6, 0, Math.PI * 2);
+                    ctx.fillStyle = '#8B4513';
+                    ctx.fill();
+                } else if (type === 'peashooter') {
+                    // 豌豆射手
+                    ctx.beginPath();
+                    ctx.arc(0, -5, 18, 0, Math.PI * 2);
+                    ctx.fillStyle = '#90EE90';
+                    ctx.fill();
+                    ctx.strokeStyle = '#228B22';
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+                } else if (type === 'wallnut') {
+                    // 坚果墙
+                    ctx.beginPath();
+                    ctx.arc(0, -5, 22, 0, Math.PI * 2);
+                    ctx.fillStyle = '#8B4513';
+                    ctx.fill();
+                    ctx.strokeStyle = '#5D3A1A';
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+                }
+                ctx.restore();
+
+                // 植物名称
+                ctx.fillStyle = canAfford ? '#fff' : '#888';
+                ctx.font = 'bold 14px Arial';
+                ctx.textAlign = 'left';
+                ctx.textBaseline = 'top';
+                ctx.fillText(config.name, startX + 80, y + 15);
+
+                // 阳光消耗
+                ctx.fillStyle = '#FFD700';
+                ctx.font = 'bold 16px Arial';
+                ctx.fillText(`${config.cost} ☀`, startX + 80, y + 40);
+
+                // 描述
+                ctx.fillStyle = '#aaa';
+                ctx.font = '11px Arial';
+                ctx.fillText(config.description, startX + 80, y + 65);
+
+                y += cardHeight + spacing;
+            }
+        }
+
+        function drawPlantPreview() {
+            // 鼠标移到草地上显示半透明植物预览
+            if (gameState.selectedPlant && isInBattlefield(mouseX, mouseY)) {
+                const cell = getGridCell(mouseX, mouseY);
+                if (cell) {
+                    const { row, col } = cell;
+                    const hasPlant = battlefieldGrid[row][col] !== null;
+                    
+                    const x = CONFIG.SIDEBAR_WIDTH + col * CONFIG.CELL_WIDTH + CONFIG.CELL_WIDTH / 2;
+                    const y = 60 + row * CONFIG.CELL_HEIGHT + CONFIG.CELL_HEIGHT / 2;
+                    
+                    ctx.save();
+                    ctx.globalAlpha = 0.5;
+                    ctx.translate(x, y);
+                    
+                    // 根据选中的植物类型绘制预览
+                    if (gameState.selectedPlant === 'sunflower') {
+                        ctx.beginPath();
+                        ctx.arc(0, -15, 20, 0, Math.PI * 2);
+                        ctx.fillStyle = '#FFD700';
+                        ctx.fill();
+                    } else if (gameState.selectedPlant === 'peashooter') {
+                        ctx.beginPath();
+                        ctx.arc(0, -10, 25, 0, Math.PI * 2);
+                        ctx.fillStyle = '#90EE90';
+                        ctx.fill();
+                    } else if (gameState.selectedPlant === 'wallnut') {
+                        ctx.beginPath();
+                        ctx.arc(0, -10, 35, 0, Math.PI * 2);
+                        ctx.fillStyle = '#8B4513';
+                        ctx.fill();
+                    }
+                    
+                    // 如果已有植物，显示红色X
+                    if (hasPlant) {
+                        ctx.globalAlpha = 0.8;
+                        ctx.strokeStyle = '#FF0000';
+                        ctx.lineWidth = 4;
+                        ctx.beginPath();
+                        ctx.moveTo(-30, -30);
+                        ctx.lineTo(30, 30);
+                        ctx.moveTo(30, -30);
+                        ctx.lineTo(-30, 30);
+                        ctx.stroke();
+                    }
+                    
+                    ctx.restore();
+                }
+            }
+        }
+
+        function drawGameOverScreen() {
+            if (!gameState.isGameOver) return;
+
+            // 半透明遮罩
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+            ctx.fillRect(0, 0, CONFIG.CANVAS_WIDTH, CONFIG.CANVAS_HEIGHT);
+
+            // 游戏结束文字
+            ctx.save();
+            ctx.fillStyle = '#FF5722';
+            ctx.font = 'bold 48px Arial';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('僵尸吃掉了你的脑子！', CONFIG.CANVAS_WIDTH / 2, CONFIG.CANVAS_HEIGHT / 2 - 80);
+
+            // 统计信息
+            ctx.fillStyle = '#fff';
+            ctx.font = 'bold 28px Arial';
+            ctx.fillText(`存活波次: ${gameState.wave}`, CONFIG.CANVAS_WIDTH / 2, CONFIG.CANVAS_HEIGHT / 2);
+            ctx.fillText(`击杀数: ${gameState.kills}`, CONFIG.CANVAS_WIDTH / 2, CONFIG.CANVAS_HEIGHT / 2 + 40);
+
+            // 重新开始按钮
+            const buttonX = CONFIG.CANVAS_WIDTH / 2 - 100;
+            const buttonY = CONFIG.CANVAS_HEIGHT / 2 + 100;
+            const buttonWidth = 200;
+            const buttonHeight = 60;
+
+            ctx.fillStyle = '#4CAF50';
+            ctx.fillRect(buttonX, buttonY, buttonWidth, buttonHeight);
+            ctx.strokeStyle = '#388E3C';
+            ctx.lineWidth = 4;
+            ctx.strokeRect(buttonX, buttonY, buttonWidth, buttonHeight);
+
+            ctx.fillStyle = '#fff';
+            ctx.font = 'bold 24px Arial';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('重新开始', CONFIG.CANVAS_WIDTH / 2, buttonY + buttonHeight / 2);
+
+            ctx.restore();
+
+            // 检查按钮点击
+            if (mouseX >= buttonX && mouseX <= buttonX + buttonWidth &&
+                mouseY >= buttonY && mouseY <= buttonY + buttonHeight) {
+                canvas.style.cursor = 'pointer';
+            } else {
+                canvas.style.cursor = 'default';
+            }
+        }
+
+        // ==================== 游戏循环 ====================
+        let lastTime = Date.now();
+
+        function gameLoop() {
+            const currentTime = Date.now();
+            const deltaTime = currentTime - lastTime;
+            lastTime = currentTime;
+
+            // 清除画布
+            ctx.clearRect(0, 0, CONFIG.CANVAS_WIDTH, CONFIG.CANVAS_HEIGHT);
+
+            if (!gameState.isGameOver) {
+                // 更新游戏逻辑
+                updateGame(deltaTime);
+            }
+
+            // 绘制所有内容
+            drawBackground();
+            drawTopStatusBar();
+            drawBottomStatusBar();
+            drawPlantCards();
+
+            // 绘制游戏对象
+            for (const plant of gameState.plants) {
+                plant.draw();
+            }
+
+            for (const zombie of gameState.zombies) {
+                zombie.draw();
+            }
+
+            for (const bullet of gameState.bullets) {
+                bullet.draw();
+            }
+
+            for (const sun of gameState.suns) {
+                sun.draw();
+            }
+
+            for (const particle of gameState.particles) {
+                particle.draw();
+            }
+
+            // 绘制植物预览
+            drawPlantPreview();
+
+            // 绘制游戏结束界面
+            drawGameOverScreen();
+
+            // 请求下一帧
+            requestAnimationFrame(gameLoop);
+        }
+
+        function updateGame(deltaTime) {
+            // 自然掉落阳光
+            const now = Date.now();
+            if (now - gameState.lastNaturalSunTime >= gameState.nextNaturalSunInterval) {
+                spawnNaturalSun();
+                gameState.lastNaturalSunTime = now;
+                gameState.nextNaturalSunInterval = getRandomSunInterval();
+            }
+
+            // 更新波次
+            updateWave();
+
+            // 更新植物
+            gameState.plants = gameState.plants.filter(plant => {
+                const alive = plant.update(deltaTime);
+                if (!alive) {
+                    // 植物死亡，清除网格占位
+                    battlefieldGrid[plant.row][plant.col] = null;
+                }
+                return alive;
+            });
+
+            // 更新僵尸
+            gameState.zombies = gameState.zombies.filter(zombie => {
+                return zombie.update(deltaTime);
+            });
+
+            // 更新子弹
+            gameState.bullets = gameState.bullets.filter(bullet => {
+                return bullet.update(deltaTime);
+            });
+
+            // 更新阳光
+            gameState.suns = gameState.suns.filter(sun => {
+                return sun.update(deltaTime);
+            });
+
+            // 更新粒子
+            gameState.particles = gameState.particles.filter(particle => {
+                return particle.update(deltaTime);
+            });
+        }
+
+        // ==================== 鼠标事件处理 ====================
+        canvas.addEventListener('mousemove', (e) => {
+            const rect = canvas.getBoundingClientRect();
+            mouseX = e.clientX - rect.left;
+            mouseY = e.clientY - rect.top;
+        });
+
+        canvas.addEventListener('click', (e) => {
+            const rect = canvas.getBoundingClientRect();
+            const clickX = e.clientX - rect.left;
+            const clickY = e.clientY - rect.top;
+
+            if (gameState.isGameOver) {
+                // 检查是否点击重新开始按钮
+                const buttonX = CONFIG.CANVAS_WIDTH / 2 - 100;
+                const buttonY = CONFIG.CANVAS_HEIGHT / 2 + 100;
+                const buttonWidth = 200;
+                const buttonHeight = 60;
+
+                if (clickX >= buttonX && clickX <= buttonX + buttonWidth &&
+                    clickY >= buttonY && clickY <= buttonY + buttonHeight) {
+                    restartGame();
+                }
+                return;
+            }
+
+            // 优先检查是否点击阳光
+            for (const sun of gameState.suns) {
+                if (!sun.autoCollect && sun.containsPoint(clickX, clickY)) {
+                    sun.collect();
+                    return;
+                }
+            }
+
+            // 检查是否点击左侧植物卡片
+            const cardWidth = 160;
+            const cardHeight = 100;
+            const startX = 20;
+            const startY = 80;
+            const spacing = 20;
+            const plantTypes = ['sunflower', 'peashooter', 'wallnut'];
+
+            let cardY = startY;
+            for (const type of plantTypes) {
+                if (clickX >= startX && clickX <= startX + cardWidth &&
+                    clickY >= cardY && clickY <= cardY + cardHeight) {
+                    
+                    const config = PLANTS_CONFIG[type];
+                    if (gameState.sun >= config.cost) {
+                        gameState.selectedPlant = gameState.selectedPlant === type ? null : type;
+                    }
+                    return;
+                }
+                cardY += cardHeight + spacing;
+            }
+
+            // 检查是否点击草地种植植物
+            if (gameState.selectedPlant && isInBattlefield(clickX, clickY)) {
+                const cell = getGridCell(clickX, clickY);
+                if (cell) {
+                    const { row, col } = cell;
+                    const config = PLANTS_CONFIG[gameState.selectedPlant];
+                    
+                    // 检查：已有植物？阳光足够？
+                    if (battlefieldGrid[row][col] === null && gameState.sun >= config.cost) {
+                        // 扣除阳光，创建植物
+                        gameState.sun -= config.cost;
+                        const plant = new Plant(gameState.selectedPlant, row, col);
+                        gameState.plants.push(plant);
+                        battlefieldGrid[row][col] = plant;
+                        
+                        // 取消选中
+                        gameState.selectedPlant = null;
+                    }
+                }
+            }
+        });
+
+        // 启动游戏循环
+        gameLoop();
+
+        // 提示信息
+        console.log('植物大战僵尸简化版已启动！');
+        console.log('初始阳光: 150，可以种植1棵向日葵(50) + 1棵豌豆射手(100)');
+    </script>
+</body>
+</html>
